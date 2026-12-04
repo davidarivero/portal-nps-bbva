@@ -54,6 +54,15 @@
     for (const q of (tipo === 'base' ? [0, 1, 2, 3] : FOCO)) { const p = pct(r.nd[q], r.ne[q]); if (r.nd[q] > 0 && p >= best.p) best = { q, p }; }
     return best;
   }
+  /** Umbrales de severidad, en % de pérdida de la clase. Pérdida relevante = 0.01 % o más. */
+  const UMBRAL = { media: 0.01, alta: 0.1 };
+  /** ¿Pierde la interfaz 0.01 % o más en alguna de sus colas (todas las clases)? */
+  const relevante = (r) => [0, 1, 2, 3].some((q) => r.nd[q] > 0 && pct(r.nd[q], r.ne[q]) >= UMBRAL.media);
+  /** Severidad de la pérdida en Voice, Video y Signaling (en la línea base, en cualquier cola): alta, media, minima o null. */
+  const severidad = (r, tipo) => { const w = peor(r, tipo); return w.q < 0 ? null : w.p >= UMBRAL.alta ? 'alta' : w.p >= UMBRAL.media ? 'media' : 'minima'; };
+  const SEVERIDAD = { alta: 'Alta', media: 'Media', minima: 'Mínima' };
+  /** Bytes perdidos por cada millón cursado. */
+  const tasa = (d, e) => (e > 0 ? (d / e) * 1e6 : null);
   const bytes = (b) => {
     if (!b) return '0';
     const f = (v, u, d) => `${new Intl.NumberFormat('es-MX', { minimumFractionDigits: d, maximumFractionDigits: d }).format(v)} ${u}`;
@@ -70,35 +79,40 @@
   const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
   const mondayOf = (s) => addDays(s, -((new Date(s + 'T00:00:00Z').getUTCDay() + 6) % 7));
 
-  const META = { inicial: 55.6, inicialLabel: '5 nov 2026 · antes de QoS', objetivo: 100 };
-  const OBJETIVOS = [{ fecha: '2026-11-30', valor: 99 }, { fecha: '2026-12-31', valor: 99.5 }, { fecha: '2027-01-31', valor: 100 }];
+  // Indicador principal (v3.27): reducción de la pérdida contra la línea base = 1 − (bytes perdidos por millón hoy ÷ los de antes de QoS).
+  const META = { inicial: 0, inicialLabel: '5 nov 2026 · antes de QoS', objetivo: 99.5 };
+  const OBJETIVOS = [{ fecha: '2026-12-31', valor: 99 }, { fecha: '2027-01-31', valor: 99.5 }];
 
   const INICIATIVA = {
-    version: 'qos-wlan-1',
+    version: 'qos-wlan-2',
     name: 'Homologación de QoS WLAN',
     subtitle: 'Pérdida de paquetes en interfaces de switch hacia Access Points',
     value: 'Mitigar la pérdida de paquetes (drops) entre las interfaces de los switches y los Access Points, para que la voz, el video y la señalización lleguen completos al usuario aun cuando la red tiene picos de tráfico.',
     impact: [
       'Política de QoS 2P2Q1T_APs homologada en todas las interfaces de switch que conectan a un AP, en todas las sedes.',
       'Tráfico prioritario (Voice y Video) y de señalización (Signaling) protegido: cero tolerancia a la pérdida.',
-      'Seguimiento semanal por sede, switch e interfaz, con objetivos mensuales.',
+      'Seguimiento semanal por sede, switch e interfaz, con objetivos mensuales sobre la reducción de la pérdida.',
     ],
     fields: [
-      { key: 'sin_perdida', label: 'Interfaces hacia AP sin pérdida (%)', min: 0, max: 100, required: true },
-      { key: 'con_perdida', label: 'Interfaces con pérdida', integer: true, min: 0, max: 1000000 },
+      { key: 'reduccion', label: 'Reducción de la pérdida vs. antes de QoS (%)', min: -1000, max: 100, required: true },
+      { key: 'sin_relevante', label: 'Interfaces hacia AP sin pérdida relevante (%)', min: 0, max: 100 },
+      { key: 'con_perdida', label: 'Interfaces con pérdida en Voice, Video o Signaling', integer: true, min: 0, max: 1000000 },
       { key: 'interfaces', label: 'Interfaces hacia AP', integer: true, min: 0, max: 1000000 },
     ],
     kpis: [
-      { key: 'sin_perdida', label: 'Interfaces hacia AP sin pérdida', unit: '%', short: '%', dir: 'up', baseline: META.inicial, baselineLabel: META.inicialLabel, target: META.objetivo, op: '>=', decimals: 1, yMin: 50,
-        note: 'Interfaces de switch hacia AP sin descarte en Voice, Video ni Signaling ÷ interfaces leídas. Cero tolerancia.' },
-      { key: 'con_perdida', label: 'Interfaces con pérdida', unit: '', short: '', dir: 'down', baseline: null, target: null, decimals: 0 },
+      { key: 'reduccion', label: 'Reducción de la pérdida de paquetes', unit: '%', short: '%', dir: 'up', baseline: META.inicial, baselineLabel: META.inicialLabel, target: META.objetivo, op: '>=', decimals: 1, yMin: 0,
+        note: 'Cuánto bajaron los bytes perdidos por cada millón cursado en las interfaces de switch hacia AP, contra la línea base (antes de QoS). Pesa por volumen: 100 % = sin pérdida.' },
+      { key: 'sin_relevante', label: 'Interfaces hacia AP sin pérdida relevante', unit: '%', short: '%', dir: 'up', baseline: null, target: null, decimals: 1,
+        note: 'Interfaces que no pierden 0.01 % o más en ninguna de sus colas ÷ interfaces leídas.' },
+      { key: 'con_perdida', label: 'Interfaces con pérdida en Voice, Video o Signaling', unit: '', short: '', dir: 'down', baseline: null, target: null, decimals: 0 },
     ],
     sections: [
       { title: 'Cómo se mide', type: 'steps', items: [
         'Cada semana se cargan los respaldos de los switches con los contadores de las colas de cada interfaz que conecta a un AP (show platform hardware fed … qos queue stats interface).',
         'Por interfaz se separa el tráfico cursado y el descartado de cada clase de la política: Voice, Video, Signaling y class-default.',
-        'Una interfaz cuenta como «con pérdida» si descartó aunque sea un byte de Voice, Video o Signaling desde la carga anterior (cero tolerancia). class-default se muestra como referencia.',
-        'El indicador es el porcentaje de interfaces leídas sin pérdida. Los objetivos son mensuales y el seguimiento es semanal.',
+        'Indicador principal: reducción de la pérdida. Se calculan los bytes perdidos por cada millón cursado (todas las colas) y se comparan contra la línea base: 0 % = igual que antes de QoS, 100 % = sin pérdida. Los objetivos son mensuales y el seguimiento es semanal.',
+        'Indicador secundario: % de interfaces sin pérdida relevante, es decir, que no pierden 0.01 % o más en ninguna cola.',
+        'Alerta de cero tolerancia: cualquier descarte en Voice, Video o Signaling se reporta con su severidad (alta ≥ 0.1 %, media 0.01–0.1 %, mínima < 0.01 %) y si se repite en dos cortes seguidos (recurrente).',
       ] },
       { title: 'Política aplicada en las interfaces hacia AP', type: 'list', items: [
         'Voice (DSCP EF): priority level 1, police rate percent 10.',
@@ -111,5 +125,5 @@
     milestones: [],
   };
 
-  return { SEDES, SEDE, sedeDeHost, sedeDeTexto, plain, CLASES, FOCO, POLITICA, TIPOS, intf, sum, pct, conPerdida, peor, bytes, perdida, addDays, mondayOf, META, OBJETIVOS, INICIATIVA };
+  return { SEDES, SEDE, sedeDeHost, sedeDeTexto, plain, CLASES, FOCO, POLITICA, TIPOS, intf, sum, pct, conPerdida, peor, UMBRAL, relevante, severidad, SEVERIDAD, tasa, bytes, perdida, addDays, mondayOf, META, OBJETIVOS, INICIATIVA };
 });

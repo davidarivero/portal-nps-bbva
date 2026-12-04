@@ -19,7 +19,10 @@
   const corteSel = () => D.cortes.find((c) => c.id === view.corte) || null;
   const baseCorte = () => D.cortes.find((c) => c.tipo === 'base') || null;
   const segs = () => D.cortes.filter((c) => c.tipo === 'seguimiento');
-  const inicial = () => { const b = baseCorte(); return b && b.clean !== null ? b.clean : D.inicial; };
+  const inicial = () => D.inicial; // la reducción de la pérdida parte de 0 % en la línea base
+  /** Bytes perdidos por millón cursado, con los decimales justos. */
+  const tasaTxt = (v) => (v === null || v === undefined ? '—' : nf(v, v >= 100 ? 0 : v >= 10 ? 1 : 2));
+  const redTxt = (v) => (v === null || v === undefined ? '—' : p1(v));
   const objFinal = () => (D.objetivos.length ? D.objetivos[D.objetivos.length - 1] : { fecha: null, valor: 100 });
   const objVigente = (fecha) => D.objetivos.find((o) => o.fecha >= fecha) || objFinal();
   const esBase = (c) => c && c.tipo === 'base';
@@ -82,11 +85,14 @@
   const meter = (v, ok) => (v === null ? '—' : h('div', { class: 'cx-meter qos-meter' }, h('div', { class: 'cx-meter-bar' }, h('span', { style: `width:${v}%;background:${ok ? COLOR.ok : COLOR.bad}` })), h('span', {}, p1(v))));
   const num0 = (v) => (v ? h('strong', {}, nint(v)) : h('span', { class: 'muted' }, '0'));
   const cellCls = (d, e, src) => h('td', { class: 'num-col plain' }, d ? X.bytes(d) : '0', h('span', { class: 'meta' }, d ? (src === 'ap' ? 'sin dato de tráfico' : X.perdida(d, e)) : (e ? `de ${X.bytes(e)}` : '')));
-  const estadoPill = (r, c) => {
+  const estadoPill = (r, c, corto) => {
     if (!r.ok) return h('span', { class: 'pill pill-none fw-pill', title: r.err || '' }, 'Sin lectura');
     if (!r.mal) return h('span', { class: 'pill pill-good fw-pill' }, esBase(c) ? 'Sin drops' : 'Sin pérdida');
     const w = X.peor({ nd: r.d, ne: r.e }, c.tipo);
-    return h('span', { class: `pill pill-${w.p >= 1 ? 'crit' : 'warn'} fw-pill`, title: r.src === 'ap' ? '' : `Peor clase: ${X.CLASES[w.q].name}, ${X.perdida(r.d[w.q], r.e[w.q])}` }, esBase(c) ? 'Con drops' : w.p >= 1 ? 'Pérdida crítica' : 'Con pérdida');
+    const sev = r.sev || X.severidad({ nd: r.d, ne: r.e }, c.tipo);
+    const cls = sev === 'alta' ? 'crit' : sev === 'media' ? 'warn' : 'prog';
+    return h('span', { class: 'qos-estado' }, h('span', { class: `pill pill-${cls} fw-pill`, title: r.src === 'ap' ? '' : `Peor clase: ${X.CLASES[w.q].name}, ${X.perdida(r.d[w.q], r.e[w.q])}` }, esBase(c) ? 'Con drops' : corto ? X.SEVERIDAD[sev] : `Pérdida ${X.SEVERIDAD[sev].toLowerCase()}`),
+      r.rec && !corto ? h('span', { class: 'meta warn-text', title: 'También tuvo pérdida en Voice, Video o Signaling en el corte anterior' }, 'Recurrente') : null);
   };
 
   /* ---------- ruta de objetivos ---------- */
@@ -97,7 +103,7 @@
     const t = (f) => Date.parse(f + 'T00:00:00Z');
     const dates = [...s.map((x) => x.fecha), ...objs.map((o) => o.fecha)].sort();
     let t0 = t(dates[0]), t1 = t(dates[dates.length - 1]); if (t1 - t0 < 14 * 864e5) { t0 -= 7 * 864e5; t1 += 7 * 864e5; }
-    const vals = [...s.map((x) => x.clean), ...objs.map((o) => o.valor)].filter((v) => v !== null);
+    const vals = [...s.map((x) => x.reduccion), ...objs.map((o) => o.valor)].filter((v) => v !== null);
     const lo = Math.min(...vals); const span = Math.max(100 - lo, 0.5);
     const step = span <= 1 ? 0.25 : span <= 2.5 ? 0.5 : span <= 5 ? 1 : span <= 12 ? 2 : span <= 30 ? 5 : 10;
     const y0v = Math.max(0, Math.floor((lo - step * 0.6) / step) * step);
@@ -113,28 +119,28 @@
     if (d) g += `<path d="${d}" fill="none" stroke="${COLOR.obj}" stroke-width="2" stroke-dasharray="6 5"/>`;
     objs.forEach((o) => { const x = Xf(o.fecha), y = Yf(o.valor); g += `<circle cx="${x}" cy="${y}" r="6" fill="#fff" stroke="${COLOR.obj}" stroke-width="2"><title>Objetivo ${esc(fullDate(o.fecha))}: ${nf(o.valor, 1)}%</title></circle><text x="${Math.min(x, x1 - 4)}" y="${y - 12}" text-anchor="${x > x1 - 30 ? 'end' : 'middle'}" class="qr-obj">${nf(o.valor, 1)}%</text><text x="${Math.min(x, x1 - 4)}" y="${H - 12}" text-anchor="${x > x1 - 30 ? 'end' : 'middle'}" class="qr-ax qr-b">${esc(dayMonth(o.fecha))}</text>`; });
     // seguimiento semanal
-    const pts = s.filter((x) => x.clean !== null);
-    if (pts.length > 1) g += `<path d="${pts.map((x, i) => `${i ? 'L' : 'M'}${Xf(x.fecha).toFixed(1)},${Yf(x.clean).toFixed(1)}`).join(' ')}" fill="none" stroke="${COLOR.red}" stroke-width="3"/>`;
+    const pts = s.filter((x) => x.reduccion !== null).map((x) => ({ ...x, v: Math.max(x.reduccion, y0v) }));
+    if (pts.length > 1) g += `<path d="${pts.map((x, i) => `${i ? 'L' : 'M'}${Xf(x.fecha).toFixed(1)},${Yf(x.v).toFixed(1)}`).join(' ')}" fill="none" stroke="${COLOR.red}" stroke-width="3"/>`;
     pts.forEach((x, i) => {
-      const cx = Xf(x.fecha), cy = Yf(x.clean), isSel = sel && x.id === sel.id, lab = pts.length <= 8 || i === pts.length - 1 || isSel;
-      g += `<circle cx="${cx}" cy="${cy}" r="${isSel ? 8 : 6}" fill="${COLOR.red}" stroke="#fff" stroke-width="2"><title>${esc(fullDate(x.fecha))}: ${nf(x.clean, 1)}% · ${x.bad} con pérdida</title></circle>`;
+      const cx = Xf(x.fecha), cy = Yf(x.v), isSel = sel && x.id === sel.id, lab = pts.length <= 8 || i === pts.length - 1 || isSel;
+      g += `<circle cx="${cx}" cy="${cy}" r="${isSel ? 8 : 6}" fill="${COLOR.red}" stroke="#fff" stroke-width="2"><title>${esc(fullDate(x.fecha))}: ${nf(x.reduccion, 1)}% de reducción · ${esc(tasaTxt(x.tasa))} bytes perdidos por millón</title></circle>`;
       // la etiqueta va abajo del punto, salvo que ahí cruce la línea del objetivo vigente: entonces arriba
       const ov = objs.find((o) => o.fecha >= x.fecha); const oy = ov ? Yf(ov.valor) : null; const below = oy === null || oy < cy - 4 || oy > cy + 28;
-      if (lab) g += cx < x0 + 44 ? `<text x="${cx + 14}" y="${cy + 5}" text-anchor="start" class="qr-val">${nf(x.clean, 1)}%</text>` : `<text x="${cx}" y="${below ? cy + 22 : cy - 12}" text-anchor="middle" class="qr-val">${nf(x.clean, 1)}%</text>`;
+      if (lab) g += cx < x0 + 44 ? `<text x="${cx + 14}" y="${cy + 5}" text-anchor="start" class="qr-val">${nf(x.reduccion, 1)}%</text>` : `<text x="${cx}" y="${below ? cy + 22 : cy - 12}" text-anchor="middle" class="qr-val">${nf(x.reduccion, 1)}%</text>`;
       if (!objs.some((o) => Math.abs(t(o.fecha) - t(x.fecha)) < 6 * 864e5) && (pts.length <= 8 || i === 0 || i === pts.length - 1)) g += `<text x="${Math.max(cx, x0 + 18)}" y="${H - 12}" text-anchor="middle" class="qr-ax">${esc(dayMonth(x.fecha))}</text>`;
     });
-    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Seguimiento semanal contra los objetivos mensuales">${g}</svg>`;
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Reducción de la pérdida en cada corte semanal contra los objetivos mensuales">${g}</svg>`;
     return box;
   }
   function objetivoChips() {
     const s = segs(); const last = s.length ? s[s.length - 1] : null; const b = baseCorte();
-    const chips = [h('div', { class: 'qos-step is-done' }, h('span', { class: 'qs-d' }, b ? `${dayMonth(b.fecha)} · antes de QoS` : 'Antes de QoS'), h('strong', {}, p1(inicial())), h('span', { class: 'qs-l' }, 'Métrica inicial'))];
+    const chips = [h('div', { class: 'qos-step is-done' }, h('span', { class: 'qs-d' }, b ? `${dayMonth(b.fecha)} · antes de QoS` : 'Antes de QoS'), h('strong', {}, p1(inicial())), h('span', { class: 'qs-l' }, b && b.tasa !== null ? `${tasaTxt(b.tasa)} bytes perdidos por millón` : 'Métrica inicial'))];
     let next = false;
     D.objetivos.forEach((o, i) => {
       const prevs = s.filter((x) => x.fecha <= o.fecha); const ev = prevs.length ? prevs[prevs.length - 1] : null;
       const vencido = D.hoy > o.fecha; let cls = '', txt = '';
-      if (vencido) { const ok = ev && ev.clean >= o.valor - 1e-9; cls = ok ? 'is-ok' : 'is-miss'; txt = ok ? 'Cumplido' : ev ? `No cumplido (${p1(ev.clean)})` : 'Sin corte en el mes'; }
-      else if (!next) { next = true; cls = 'is-now'; const falta = last ? o.valor - last.clean : null; txt = falta === null ? 'Objetivo en curso' : falta <= 1e-9 ? 'En curso · ya se cumple' : `En curso · faltan ${nf(falta, 1)} pts`; }
+      if (vencido) { const ok = ev && ev.reduccion >= o.valor - 1e-9; cls = ok ? 'is-ok' : 'is-miss'; txt = ok ? 'Cumplido' : ev ? `No cumplido (${redTxt(ev.reduccion)})` : 'Sin corte en el mes'; }
+      else if (!next) { next = true; cls = 'is-now'; const falta = last && last.reduccion !== null ? o.valor - last.reduccion : null; txt = falta === null ? 'Objetivo en curso' : falta <= 1e-9 ? 'En curso · ya se cumple' : `En curso · faltan ${nf(falta, 1)} pts`; }
       else txt = 'Objetivo';
       if (i === D.objetivos.length - 1) cls += ' is-final';
       chips.push(h('div', { class: 'qos-step ' + cls }, h('span', { class: 'qs-d' }, fullDate(o.fecha)), h('strong', {}, `${nf(o.valor, 1)}%`), h('span', { class: 'qs-l' }, i === D.objetivos.length - 1 ? `${txt} · final` : txt)));
@@ -144,16 +150,18 @@
   function semanalTable(sel) {
     const s = segs().slice().reverse();
     if (!s.length) return h('p', { class: 'muted' }, 'Aún no hay cortes de seguimiento.');
-    return h('div', { class: 'table-wrap' }, h('table', { class: 'table qos-sem' }, h('thead', {}, h('tr', {}, h('th', {}, 'Corte semanal'), h('th', { class: 'num-col' }, '% sin pérdida'), h('th', { class: 'num-col' }, 'Con pérdida'), h('th', {}, 'Cambio'), h('th', { class: 'num-col' }, 'Objetivo del mes'), h('th', {}, 'Brecha'), h('th', { class: 'num-col' }, 'Sedes sin pérdida'))),
+    return h('div', { class: 'table-wrap' }, h('table', { class: 'table qos-sem' }, h('thead', {}, h('tr', {}, h('th', {}, 'Corte semanal'), h('th', { class: 'num-col' }, 'Reducción de la pérdida'), h('th', {}, 'Cambio'), h('th', { class: 'num-col' }, 'Objetivo del mes'), h('th', {}, 'Brecha'),
+      h('th', { class: 'num-col' }, 'Sin pérdida relevante'), h('th', { class: 'num-col' }, 'Voice, Video o Signaling con pérdida'), h('th', { class: 'num-col' }, 'Recurrentes'))),
       h('tbody', {}, s.map((c, i) => {
-        const prev = s[i + 1]; const o = objVigente(c.fecha); const gap = c.clean === null ? null : o.valor - c.clean; const dlt = prev && prev.clean !== null && c.clean !== null ? c.clean - prev.clean : null;
-        const ss = Object.values(c.sedes).filter((a) => a.read);
+        const prev = s[i + 1]; const o = objVigente(c.fecha); const v = c.reduccion; const gap = v === null ? null : o.valor - v; const dlt = prev && prev.reduccion !== null && v !== null ? v - prev.reduccion : null;
         return h('tr', { class: sel && c.id === sel.id ? 'is-sel' : '' }, h('td', { class: 'nowrap' }, h('button', { class: 'link-btn no-print', type: 'button', onclick: () => setCorte(c.id) }, fullDate(c.fecha)), h('span', { class: 'only-print-inline' }, fullDate(c.fecha))),
-          h('td', { class: 'num-col plain' }, h('strong', {}, p1(c.clean))), h('td', { class: 'num-col plain' }, nint(c.bad)),
+          h('td', { class: 'num-col plain' }, h('strong', {}, redTxt(v)), h('span', { class: 'meta' }, `${tasaTxt(c.tasa)} por millón`)),
           h('td', {}, dlt === null ? h('span', { class: 'muted' }, 'Primer seguimiento') : Math.abs(dlt) < 0.05 ? h('span', { class: 'muted' }, 'Sin cambio') : h('span', { class: dlt > 0 ? 'ok-text' : 'warn-text' }, `${dlt > 0 ? '▲' : '▼'} ${nf(Math.abs(dlt), 1)} pts`)),
           h('td', { class: 'num-col plain' }, `${nf(o.valor, 1)}%`, h('span', { class: 'meta' }, dayMonth(o.fecha))),
-          h('td', {}, gap === null ? '—' : gap <= 1e-9 ? h('span', { class: 'ok-text' }, '✓ Se cumple') : h('span', { class: 'warn-text' }, `Faltan ${nf(gap, 1)} pts`)),
-          h('td', { class: 'num-col plain' }, `${ss.filter((a) => !a.bad).length} de ${ss.length}`));
+          h('td', { class: 'nowrap' }, gap === null ? '—' : gap <= 1e-9 ? h('span', { class: 'ok-text' }, '✓ Se cumple') : h('span', { class: 'warn-text' }, `Faltan ${nf(gap, 1)} pts`)),
+          h('td', { class: 'num-col plain' }, p1(c.sinRelev), h('span', { class: 'meta nowrap' }, `${nint(c.relev)} ≥ 0.01 %`)),
+          h('td', { class: 'num-col plain' }, nint(c.bad), h('span', { class: 'meta' }, `${c.sev.alta} alta · ${c.sev.media} media · ${c.sev.minima} mínima`)),
+          h('td', { class: 'num-col plain' }, i === s.length - 1 ? h('span', { class: 'muted' }, '—') : nint(c.rec)));
       }))));
   }
 
@@ -164,18 +172,29 @@
     const s = segs(); const last = s.length ? s[s.length - 1] : null;
     const cur = esBase(c) ? (last || c) : c;
     const item = (label, num, unit, cls) => h('div', { class: 'trio-item' + (cls ? ' ' + cls : '') }, h('span', { class: 'trio-label' }, label), h('span', { class: 'trio-num' }, num), h('span', { class: 'trio-unit' }, unit));
-    const delta = cur.clean === null || esBase(cur) ? null : cur.clean - ini; const o = objVigente(cur.fecha); const falta = cur.clean === null ? null : fin.valor - cur.clean;
-    out.push(h('div', { class: 'mon-trio' }, h('p', { class: 'kpi-caption' }, 'Interfaces hacia AP sin pérdida en tráfico prioritario (Voice, Video) y Signaling · Todas las sedes'),
+    const v = esBase(cur) ? null : cur.reduccion; const o = objVigente(cur.fecha); const falta = v === null ? null : fin.valor - v;
+    out.push(h('div', { class: 'mon-trio' }, h('p', { class: 'kpi-caption' }, 'Reducción de la pérdida de paquetes en las interfaces de switch hacia AP, contra antes de QoS · bytes perdidos por cada millón cursado · Todas las sedes'),
       h('div', { class: 'trio' },
-        item('Métrica inicial', p1(ini), b ? `${fullDate(b.fecha)} · antes de QoS · ${nint(b.read - b.bad)} de ${nint(b.read)} interfaces sin drops` : 'antes de aplicar QoS'),
-        item('Métrica actual', esBase(cur) ? '—' : p1(cur.clean), esBase(cur) ? 'Aún no hay seguimiento con QoS aplicado' : `${fullDate(cur.fecha)} · política ${X.POLITICA} · ${nint(cur.read - cur.bad)} de ${nint(cur.read)} interfaces leídas`, 'trio-current'),
+        item('Métrica inicial', p1(ini), b ? `${fullDate(b.fecha)} · antes de QoS · ${tasaTxt(b.tasa)} bytes perdidos por millón` : 'antes de aplicar QoS'),
+        item('Métrica actual', redTxt(v), esBase(cur) ? 'Aún no hay seguimiento con QoS aplicado' : `${fullDate(cur.fecha)} · ${tasaTxt(cur.tasa)} bytes perdidos por millón · política ${X.POLITICA}`, 'trio-current'),
         item('Métrica objetivo', `${nf(fin.valor, fin.valor % 1 ? 1 : 0)}%`, fin.fecha ? `${fullDate(fin.fecha)} · objetivos mensuales, seguimiento semanal` : 'objetivos mensuales')),
-      delta === null ? null : h('p', { class: 'facts' }, h('span', { class: `pill pill-${falta <= 1e-9 ? 'good' : delta >= 0 ? 'prog' : 'crit'} fw-pill` }, falta <= 1e-9 ? 'Objetivo cumplido' : `${delta >= 0 ? '+' : ''}${nf(delta, 1)} pts vs. inicial`),
-        falta > 1e-9 ? ` ${plural(cur.bad, 'interfaz por dejar', 'interfaces por dejar')} sin pérdida. Objetivo del mes: ${nf(o.valor, 1)}% al ${fullDate(o.fecha)}${cur.clean >= o.valor - 1e-9 ? ' (ya se cumple).' : ` (faltan ${nf(o.valor - cur.clean, 1)} pts).`}` : ' Todas las interfaces leídas están sin pérdida.',
-        ' Cero tolerancia: cuenta cualquier descarte en Voice, Video o Signaling.')));
+      v === null ? (b ? null : h('p', { class: 'facts' }, 'Carga la línea base (antes de QoS) para calcular la reducción.')) : h('p', { class: 'facts' }, h('span', { class: `pill pill-${falta <= 1e-9 ? 'good' : v >= o.valor - 1e-9 ? 'good' : v > 0 ? 'prog' : 'crit'} fw-pill` }, falta <= 1e-9 ? 'Objetivo final cumplido' : v >= o.valor - 1e-9 ? 'Objetivo del mes cumplido' : 'En seguimiento'),
+        ` La pérdida bajó de ${tasaTxt(b.tasa)} a ${tasaTxt(cur.tasa)} bytes por cada millón cursado. Objetivo del mes: ${nf(o.valor, 1)}% al ${fullDate(o.fecha)}${v >= o.valor - 1e-9 ? ' (ya se cumple).' : ` (faltan ${nf(o.valor - v, 1)} pts).`}`)));
+
+    // indicadores de apoyo
+    if (!esBase(c)) {
+      const ss = Object.values(c.sedes).filter((a) => a.read);
+      out.push(h('section', { class: 'panel mon-level' }, h('p', { class: 'mon-eyebrow' }, `Indicadores de apoyo · corte del ${fullDate(c.fecha)}`),
+        h('div', { class: 'cx-tiles' },
+          tile('Interfaces sin pérdida relevante', p1(c.sinRelev), `${plural(c.relev, 'interfaz pierde', 'interfaces pierden')} 0.01 % o más en alguna cola`, c.relev ? '' : 'fw-t-good'),
+          tile('Pérdida en Voice, Video o Signaling', nint(c.bad), `Cero tolerancia · ${c.sev.alta} alta · ${c.sev.media} media · ${c.sev.minima} mínima`, c.sev.alta ? 'fw-t-warn' : c.bad ? '' : 'fw-t-good'),
+          tile('Recurrentes', nint(c.rec), 'con pérdida en Voice, Video o Signaling también en el corte anterior', c.rec ? 'fw-t-warn' : ''),
+          tile('Sedes sin pérdida', `${ss.filter((a) => !a.bad).length} de ${ss.length}`, c.sinLectura ? `${plural(c.sinLectura, 'interfaz', 'interfaces')} sin lectura` : 'en Voice, Video y Signaling · cobertura 100 %', ss.every((a) => !a.bad) ? 'fw-t-good' : '')),
+        h('p', { class: 'muted qos-note' }, `Severidad = % que pierde la peor clase de la interfaz: alta 0.1 % o más, media de 0.01 % a 0.1 %, mínima menos de 0.01 %. Pérdida relevante = 0.01 % o más en cualquier cola.`)));
+    }
 
     out.push(h('section', { class: 'panel mon-level' }, h('p', { class: 'mon-eyebrow' }, 'Ruta de objetivos mensuales · seguimiento semanal'), rutaChart(c),
-      h('p', { class: 'legend mon-legend' }, h('span', {}, h('i', { class: 'mon-dot', style: `background:${COLOR.red}` }), 'Resultado de cada corte semanal'), h('span', {}, h('i', { class: 'mon-dot qos-dot-obj' }), 'Objetivo mensual')),
+      h('p', { class: 'legend mon-legend' }, h('span', {}, h('i', { class: 'mon-dot', style: `background:${COLOR.red}` }), 'Reducción de la pérdida en cada corte semanal'), h('span', {}, h('i', { class: 'mon-dot qos-dot-obj' }), 'Objetivo mensual')),
       objetivoChips(), h('h3', { class: 'qos-h3' }, 'Seguimiento semanal'), semanalTable(c)));
 
     // nivel 1
@@ -203,14 +222,14 @@
     out.push(h('section', { class: 'panel mon-level' }, h('p', { class: 'mon-eyebrow' }, 'Nivel 2 · Resultado por sede · primero las sedes sin pérdida'),
       h('div', { class: 'table-wrap' }, h('table', { class: 'table qos-sedes' }, h('thead', {}, h('tr', {}, h('th', {}, 'Sede'), h('th', { class: 'num-col' }, 'Interfaces AP'),
         esBase(c) ? null : [h('th', { class: 'num-col' }, 'Voice'), h('th', { class: 'num-col' }, 'Video'), h('th', { class: 'num-col' }, 'Signaling')],
-        h('th', { class: 'num-col' }, esBase(c) ? 'Con drops' : 'Con pérdida'), h('th', {}, esBase(c) ? '% sin drops' : '% sin pérdida prioritaria ni Signaling'), h('th', { class: 'num-col' }, 'Descartado'), esBase(c) ? null : h('th', { class: 'num-col' }, 'class-default (ref.)'), esBase(c) || !b ? null : h('th', { class: 'num-col' }, 'Antes de QoS'))),
+        h('th', { class: 'num-col' }, esBase(c) ? 'Con drops' : 'Con pérdida'), h('th', {}, esBase(c) ? '% sin drops' : '% sin pérdida prioritaria ni Signaling'), h('th', { class: 'num-col' }, 'Descartado'), esBase(c) ? null : h('th', { class: 'num-col' }, 'Sin pérdida relevante'), esBase(c) || !b ? null : h('th', { class: 'num-col' }, 'Reducción vs. antes de QoS'))),
       h('tbody', {}, so.map((a) => h('tr', {}, h('td', {}, h('button', { class: 'link-btn qos-sede-btn no-print', type: 'button', onclick: () => { view.sede = a.k; view.tab = 'sedes'; render(); } }, sedeN(a.k)), h('strong', { class: 'only-print-inline' }, sedeN(a.k)), h('span', { class: 'meta' }, a.switches ? plural(a.switches, 'switch', 'switches') : 'sin dato de switch')),
         h('td', { class: 'num-col plain' }, nint(a.n), a.sinLectura ? h('span', { class: 'meta warn-text' }, `${a.sinLectura} sin lectura`) : null),
         esBase(c) ? null : [0, 1, 2].map((q) => h('td', { class: 'num-col plain' }, num0(a.clases[q].ifs))),
         h('td', { class: 'num-col plain' }, h('strong', {}, nint(a.bad))), h('td', {}, meter(a.clean, a.bad === 0)), h('td', { class: 'num-col plain' }, X.bytes(esBase(c) ? a.drpTotal : a.drpFoco)),
-        esBase(c) ? null : h('td', { class: 'num-col plain' }, h('span', { class: 'muted' }, nint(a.clases[3].ifs))),
-        esBase(c) || !b ? null : h('td', { class: 'num-col plain' }, b.sedes[a.k] && b.sedes[a.k].clean !== null ? h('span', { class: 'muted' }, p1(b.sedes[a.k].clean)) : h('span', { class: 'muted' }, 'Sin evidencia'))))))),
-      h('p', { class: 'muted qos-note' }, esBase(c) ? 'Con drops = interfaces con cualquier descarte antes de aplicar QoS.' : 'Voice, Video y Signaling = interfaces con descarte en esa clase; una interfaz puede tener pérdida en más de una. Antes de QoS = % de interfaces sin ningún drop en la línea base.')));
+        esBase(c) ? null : h('td', { class: 'num-col plain' }, p1(a.sinRelev), a.relev ? h('span', { class: 'meta nowrap' }, `${nint(a.relev)} ≥ 0.01 %`) : null),
+        esBase(c) || !b ? null : h('td', { class: 'num-col plain' }, a.reduccion !== null && a.reduccion !== undefined ? h('strong', {}, p1(a.reduccion)) : h('span', { class: 'meta', title: 'La línea base de esta sede no trae el tráfico cursado' }, 'Sin línea base'), a.reduccion !== null && a.reduccion !== undefined ? h('span', { class: 'meta' }, `${tasaTxt(a.tasa)} por millón`) : null)))))),
+      h('p', { class: 'muted qos-note' }, esBase(c) ? 'Con drops = interfaces con cualquier descarte antes de aplicar QoS.' : 'Voice, Video y Signaling = interfaces con descarte en esa clase; una interfaz puede tener pérdida en más de una. Sin pérdida relevante = interfaces que no pierden 0.01 % o más en ninguna cola. Reducción = solo en sedes cuya línea base trae el tráfico cursado de cada interfaz.')));
 
     // foco y hallazgos
     const malas = R.filter((r) => r.mal).sort((x, y) => (esBase(c) ? total(y.d) - total(x.d) : foco(y) - foco(x)));
@@ -222,10 +241,11 @@
     return out;
   }
   const focoTable = (rows, c) => h('div', { class: 'table-wrap' }, h('table', { class: 'table qos-foco' }, h('thead', {}, h('tr', {}, h('th', {}, 'Switch'), h('th', {}, 'Interfaz'),
-    esBase(c) ? h('th', { class: 'num-col' }, 'Drops') : [h('th', { class: 'num-col' }, 'Voice'), h('th', { class: 'num-col' }, 'Video'), h('th', { class: 'num-col' }, 'Signaling')], h('th', { class: 'num-col' }, 'Peor % de pérdida'), h('th', {}, 'Estado'))),
-  h('tbody', {}, rows.map((r) => { const w = X.peor({ nd: r.d, ne: r.e }, c.tipo); return h('tr', {}, h('td', {}, h('strong', {}, r.h), h('span', { class: 'meta' }, sedeN(r.s))), h('td', { class: 'mono' }, r.i, r.ap ? h('span', { class: 'meta' }, r.ap) : null),
+    esBase(c) ? h('th', { class: 'num-col' }, 'Drops') : [h('th', { class: 'num-col' }, 'Voice'), h('th', { class: 'num-col' }, 'Video'), h('th', { class: 'num-col' }, 'Signaling')], h('th', { class: 'num-col' }, esBase(c) ? 'Peor % de pérdida' : 'Peor % · severidad'))),
+  h('tbody', {}, rows.map((r) => { const w = X.peor({ nd: r.d, ne: r.e }, c.tipo); return h('tr', {}, h('td', {}, h('strong', {}, r.h), h('span', { class: 'meta' }, sedeN(r.s), r.rec ? h('span', { class: 'warn-text' }, ' · Recurrente') : null)), h('td', { class: 'mono' }, r.i, r.ap ? h('span', { class: 'meta' }, r.ap) : null),
     esBase(c) ? h('td', { class: 'num-col plain' }, X.bytes(total(r.d))) : [0, 1, 2].map((q) => h('td', { class: 'num-col plain' }, r.d[q] ? X.bytes(r.d[q]) : h('span', { class: 'muted' }, '0'))),
-    h('td', { class: 'num-col plain' }, r.src === 'ap' ? '—' : X.perdida(r.d[w.q], r.e[w.q]), r.src === 'ap' ? null : h('span', { class: 'meta' }, esBase(c) ? `Cola ${w.q + 1}` : X.CLASES[w.q].name)), h('td', {}, estadoPill(r, c))); }))));
+    h('td', { class: 'num-col plain' }, r.src === 'ap' ? '—' : X.perdida(r.d[w.q], r.e[w.q]), r.src === 'ap' ? null : h('span', { class: 'meta' }, esBase(c) ? `Cola ${w.q + 1}` : X.CLASES[w.q].name), esBase(c) ? null : sevTag(r.sev))); }))));
+  const sevTag = (sev) => (sev ? h('span', { class: `pill pill-${sev === 'alta' ? 'crit' : sev === 'media' ? 'warn' : 'prog'} fw-pill qos-sevtag` }, X.SEVERIDAD[sev]) : null);
 
   function hallazgos(c) {
     const out = []; const so = sedesOrden(c).filter((a) => a.read); const s0 = segs()[0];
@@ -238,6 +258,12 @@
       if (conMal.length) out.push([`${sedeN(conMal[0].k)}:`, `${nint(conMal[0].bad)} de ${nint(conMal[0].read)} interfaces con drops.`]);
       return out;
     }
+    const b = baseCorte();
+    if (c.reduccion !== null && b) out.push(['Reducción de la pérdida:', `${p1(c.reduccion)} contra antes de QoS (de ${tasaTxt(b.tasa)} a ${tasaTxt(c.tasa)} bytes perdidos por cada millón cursado).`]);
+    // concentración: cuánto de la pérdida en Voice, Video y Signaling se va en las dos interfaces que más pierden
+    const crit = R.filter((r) => r.mal).map((r) => foco(r)).sort((x, y) => y - x);
+    if (crit.length > 3 && c.drpFoco) { const dos = crit[0] + crit[1]; if (dos / c.drpFoco >= 0.5) out.push(['Pérdida concentrada:', `dos interfaces explican el ${nf((dos / c.drpFoco) * 100, 0)}% de lo descartado en Voice, Video y Signaling.`]); }
+    if (c.bad) out.push(['Severidad:', `${c.sev.alta} alta, ${c.sev.media} media y ${c.sev.minima} mínima${c.rec ? `; ${plural(c.rec, 'interfaz es recurrente', 'interfaces son recurrentes')}` : ''}.`]);
     const v = c.clases[0];
     out.push(v.ifs === 0 ? ['Voice sin pérdida:', `0 bytes descartados sobre ${X.bytes(v.enq)}.`] : ['Voice:', `${X.bytes(v.drp)} descartados sobre ${X.bytes(v.enq)}, en ${plural(v.ifs, 'interfaz', 'interfaces')}.`]);
     if (conMal.length) {
@@ -256,7 +282,7 @@
     }
     if (limpias.length) out.push([limpias.length === so.length ? 'Todas las sedes sin pérdida.' : `Sin pérdida en estas clases (${limpias.length} de ${so.length} sedes):`, limpias.length === so.length ? '' : `${lista(limpias)}.`]);
     const s = segs(); const i = s.findIndex((x) => x.id === c.id);
-    if (i > 0) { const d = c.bad - s[i - 1].bad; out.push(['Contra el corte anterior:', d === 0 ? 'mismo número de interfaces con pérdida.' : `${Math.abs(d)} ${Math.abs(d) === 1 ? 'interfaz' : 'interfaces'} ${d < 0 ? 'menos' : 'más'} con pérdida (${nint(s[i - 1].bad)} → ${nint(c.bad)}).`]); }
+    if (i > 0 && c.tasa !== null && s[i - 1].tasa !== null) { const a0 = s[i - 1].tasa, a1 = c.tasa; out.push(['Contra el corte anterior:', Math.abs(a1 - a0) < 0.05 ? 'la pérdida se mantuvo igual.' : `la pérdida ${a1 < a0 ? 'bajó' : 'subió'} de ${tasaTxt(a0)} a ${tasaTxt(a1)} bytes por millón; interfaces con pérdida relevante: ${nint(s[i - 1].relev)} → ${nint(c.relev)}.`]); }
     if (c.sinLectura) out.push(['Sin lectura:', `${plural(c.sinLectura, 'interfaz no se pudo', 'interfaces no se pudieron')} leer; no cuentan en el indicador.`]);
     return out;
   }
@@ -277,9 +303,9 @@
       h('section', { class: 'panel mon-level' }, h('p', { class: 'mon-eyebrow' }, `${sedeN(a.k)} · corte del ${fullDate(c.fecha)}`),
         h('div', { class: 'cx-tiles' },
           tile('Interfaces hacia AP', nint(a.n), a.switches ? plural(a.switches, 'switch', 'switches') : 'sin dato de switch'),
-          tile(esBase(c) ? 'Sin drops' : 'Sin pérdida prioritaria ni Signaling', p1(a.clean), `${nint(a.read - a.bad)} de ${nint(a.read)} interfaces leídas`, a.bad ? '' : 'fw-t-good'),
-          tile(esBase(c) ? 'Con drops' : 'Con pérdida', nint(a.bad), X.bytes(esBase(c) ? a.drpTotal : a.drpFoco) + ' descartados', a.bad ? 'fw-t-warn' : ''),
-          esBase(c) ? tile('Sin lectura', nint(a.sinLectura), '') : tile('Antes de QoS', b && b.sedes[a.k] && b.sedes[a.k].clean !== null ? p1(b.sedes[a.k].clean) : '—', b && b.sedes[a.k] ? `${nint(b.sedes[a.k].bad)} de ${nint(b.sedes[a.k].read)} interfaces con drops` : 'sin evidencia previa')),
+          esBase(c) ? tile('Sin drops', p1(a.clean), `${nint(a.read - a.bad)} de ${nint(a.read)} interfaces leídas`, a.bad ? '' : 'fw-t-good') : tile('Reducción de la pérdida', redTxt(a.reduccion), a.reduccion === null || a.reduccion === undefined ? 'la línea base de la sede no trae el tráfico cursado' : `${tasaTxt(a.tasaBase)} → ${tasaTxt(a.tasa)} bytes perdidos por millón`, a.reduccion >= objVigente(c.fecha).valor ? 'fw-t-good' : ''),
+          esBase(c) ? tile('Con drops', nint(a.bad), X.bytes(a.drpTotal) + ' descartados', a.bad ? 'fw-t-warn' : '') : tile('Sin pérdida relevante', p1(a.sinRelev), `${plural(a.relev, 'interfaz pierde', 'interfaces pierden')} 0.01 % o más`, a.relev ? '' : 'fw-t-good'),
+          esBase(c) ? tile('Sin lectura', nint(a.sinLectura), '') : tile('Pérdida en Voice, Video o Signaling', nint(a.bad), a.bad ? `${a.sev.alta} alta · ${a.sev.media} media · ${a.sev.minima} mínima${a.rec ? ` · ${a.rec} recurrentes` : ''}` : 'sin descarte en esas clases', a.sev.alta ? 'fw-t-warn' : a.bad ? '' : 'fw-t-good')),
         lectura ? h('p', { class: 'qos-callout' }, h('strong', {}, 'Lectura: '), lectura) : null,
         a.sinLectura ? h('p', { class: 'muted qos-note' }, `${plural(a.sinLectura, 'interfaz sin lectura', 'interfaces sin lectura')}: no cuentan en el indicador.`) : null),
       h('section', { class: 'panel mon-level' }, h('p', { class: 'mon-eyebrow' }, esBase(c) ? 'Interfaces hacia AP · descarte por cola' : 'Interfaces hacia AP · descarte por clase'), ifTable(shown, c, false),
@@ -319,8 +345,8 @@
     return [
       h('section', { class: 'panel' }, h('div', { class: 'qos-head' }, h('div', {}, h('h2', {}, 'Cortes cargados'), h('p', { class: 'muted' }, 'Un corte agrupa los archivos de una fecha. No hay captura manual: toda la información entra por archivo.')),
         canWrite() ? h('button', { class: 'btn btn-primary no-print', type: 'button', onclick: () => openCarga() }, 'Cargar archivos') : null),
-      D.cortes.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Corte'), h('th', {}, 'Tipo'), h('th', { class: 'num-col' }, 'Interfaces'), h('th', { class: 'num-col' }, 'Sin lectura'), h('th', { class: 'num-col' }, 'Con pérdida'), h('th', { class: 'num-col' }, '% sin pérdida'), h('th', {}, ''))),
-        h('tbody', {}, D.cortes.slice().reverse().map((c) => h('tr', {}, h('td', { class: 'nowrap' }, h('strong', {}, fullDate(c.fecha))), h('td', {}, X.TIPOS[c.tipo]), h('td', { class: 'num-col plain' }, nint(c.n)), h('td', { class: 'num-col plain' }, nint(c.sinLectura)), h('td', { class: 'num-col plain' }, nint(c.bad)), h('td', { class: 'num-col plain' }, p1(c.clean)),
+      D.cortes.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Corte'), h('th', {}, 'Tipo'), h('th', { class: 'num-col' }, 'Interfaces'), h('th', { class: 'num-col' }, 'Sin lectura'), h('th', { class: 'num-col' }, 'Con pérdida'), h('th', { class: 'num-col' }, 'Reducción de la pérdida'), h('th', {}, ''))),
+        h('tbody', {}, D.cortes.slice().reverse().map((c) => h('tr', {}, h('td', { class: 'nowrap' }, h('strong', {}, fullDate(c.fecha))), h('td', {}, X.TIPOS[c.tipo]), h('td', { class: 'num-col plain' }, nint(c.n)), h('td', { class: 'num-col plain' }, nint(c.sinLectura)), h('td', { class: 'num-col plain' }, nint(c.bad)), h('td', { class: 'num-col plain' }, c.tipo === 'base' ? h('span', { class: 'muted' }, `Inicial · ${tasaTxt(c.tasa)} por millón`) : redTxt(c.reduccion)),
           h('td', { class: 'actions no-print' }, h('button', { class: 'link-btn', type: 'button', onclick: async () => { view.tab = 'resumen'; await setCorte(c.id); } }, 'Ver'),
             admin ? h('button', { class: 'link-btn', type: 'button', onclick: (e) => confirmInline(e.currentTarget, async () => { await api('DELETE', `/api/qos/cortes/${c.id}`); toast('Corte eliminado'); refreshAll(); }) }, 'Eliminar') : null)))))) : h('p', { class: 'empty' }, 'Aún no hay cortes.')),
       h('section', { class: 'panel' }, h('h2', {}, 'Archivos cargados'),
@@ -337,9 +363,9 @@
 
   /* ---------- objetivos ---------- */
   function objetivosPanel() {
-    return h('section', { class: 'panel' }, h('div', { class: 'qos-head' }, h('div', {}, h('h2', {}, 'Objetivos mensuales'), h('p', { class: 'muted' }, 'El indicador se revisa cada semana contra el objetivo del mes en curso. La métrica inicial sale de la línea base cargada.')),
+    return h('section', { class: 'panel' }, h('div', { class: 'qos-head' }, h('div', {}, h('h2', {}, 'Objetivos mensuales'), h('p', { class: 'muted' }, 'La reducción de la pérdida se revisa cada semana contra el objetivo del mes en curso. La línea base cargada (antes de QoS) es el 0 %.')),
       isAdmin() ? h('button', { class: 'btn no-print', type: 'button', onclick: () => openObjetivos() }, 'Editar objetivos') : null),
-    h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Fecha objetivo'), h('th', { class: 'num-col' }, '% de interfaces sin pérdida'))),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Fecha objetivo'), h('th', { class: 'num-col' }, 'Reducción de la pérdida'))),
       h('tbody', {}, h('tr', {}, h('td', {}, 'Métrica inicial (antes de QoS)'), h('td', { class: 'num-col plain' }, p1(inicial()))), D.objetivos.map((o, i) => h('tr', {}, h('td', {}, fullDate(o.fecha), i === D.objetivos.length - 1 ? h('span', { class: 'meta' }, 'Objetivo final') : null), h('td', { class: 'num-col plain' }, h('strong', {}, `${nf(o.valor, 1)}%`))))))));
   }
 
@@ -431,7 +457,7 @@
     };
     draw();
     openDrawer('Objetivos mensuales', h('div', {},
-      h('p', { class: 'muted' }, 'Un objetivo por mes: la fecha límite y el porcentaje de interfaces hacia AP sin pérdida que debe alcanzarse. El último es el objetivo final.'),
+      h('p', { class: 'muted' }, 'Un objetivo por mes: la fecha límite y el porcentaje de reducción de la pérdida (contra antes de QoS) que debe alcanzarse. El último es el objetivo final.'),
       list, h('p', {}, h('button', { class: 'btn', type: 'button', onclick: () => { const last = rows[rows.length - 1]; const d = new Date(last.fecha + 'T00:00:00Z'); const nx = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 2, 0)); rows.push({ fecha: nx.toISOString().slice(0, 10), valor: last.valor }); draw(); } }, 'Agregar mes')), msg,
       h('div', { class: 'mon-dfoot' }, h('button', { class: 'btn btn-primary', type: 'button', onclick: async (e) => {
         e.currentTarget.disabled = true; msg.hidden = true;
@@ -448,7 +474,7 @@
     exportItems: () => [
       { label: 'Presentación ejecutiva (PPTX)', hint: 'PowerPoint con el corte seleccionado', onClick: () => window.PortalQosDeck?.pptx(deckData()) },
       { label: 'Presentación ejecutiva (PDF)', hint: 'Las mismas láminas, listas para enviar', onClick: () => window.PortalQosDeck?.pdf(deckData()) },
-      { label: 'Semanal por sede (Excel CSV)', hint: 'Cada corte: % sin pérdida y clases por sede', href: '/api/qos/export/semanal.csv' },
+      { label: 'Semanal por sede (Excel CSV)', hint: 'Cada corte por sede: reducción, pérdida relevante, severidad y clases', href: '/api/qos/export/semanal.csv' },
       { label: 'Interfaces del corte (Excel CSV)', hint: 'Una fila por interfaz hacia AP', href: `/api/qos/export/interfaces.csv${view.corte ? `?corte=${view.corte}` : ''}` },
     ],
     async mount(el, ext) {
@@ -463,6 +489,6 @@
     const c = corteSel(); if (!c) { toast('Aún no hay cortes cargados.', 'error'); return null; }
     return { c, base: baseCorte(), segs: segs(), objetivos: D.objetivos, inicial: inicial(), fin: objFinal(), obj: objVigente(c.fecha), sedes: sedesOrden(c), esBase: esBase(c), hoy: D.hoy,
       malas: R.filter((r) => r.mal).sort((x, y) => (esBase(c) ? total(y.d) - total(x.d) : foco(y) - foco(x))), hallazgos: hallazgos(c), chart: rutaChart(c).innerHTML,
-      cliente: state.data.program.client, autor: state.user.name, h: { nf, nint, p1, sedeN, plural, fullDate, dayMonth, total, foco } };
+      cliente: state.data.program.client, autor: state.user.name, h: { nf, nint, p1, sedeN, plural, fullDate, dayMonth, total, foco, tasaTxt, redTxt } };
   }
 })();

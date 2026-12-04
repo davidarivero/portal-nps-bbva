@@ -29,7 +29,9 @@ module.exports = function init(ctx) {
     );
     CREATE INDEX IF NOT EXISTS qos_lecturas_corte ON qos_lecturas (corte_id);
     CREATE TABLE IF NOT EXISTS qos_objetivos (fecha TEXT PRIMARY KEY, valor REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS qos_metas (fecha TEXT PRIMARY KEY, valor REAL NOT NULL);
   `);
+  // v3.27: los objetivos mensuales son de reducción de la pérdida (qos_metas). qos_objetivos guarda los del indicador anterior (% de interfaces sin pérdida) y ya no se usa.
 
   const canWrite = (u) => u.role === 'admin' || u.role === 'ingeniero';
   const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z'));
@@ -42,8 +44,8 @@ module.exports = function init(ctx) {
   /** Convierte la iniciativa "qos" anterior (IPSC en bancas remotas) en Homologación de QoS WLAN y la deja primera en el tablero. */
   function ensure() {
     if (!db.prepare('SELECT COUNT(*) AS n FROM initiatives').get().n) return;
-    if (!db.prepare('SELECT COUNT(*) AS n FROM qos_objetivos').get().n) {
-      const ins = db.prepare('INSERT INTO qos_objetivos (fecha, valor) VALUES (?,?)');
+    if (!db.prepare('SELECT COUNT(*) AS n FROM qos_metas').get().n) {
+      const ins = db.prepare('INSERT INTO qos_metas (fecha, valor) VALUES (?,?)');
       for (const o of C.OBJETIVOS) ins.run(o.fecha, o.valor);
     }
     const cur = db.prepare("SELECT id, def FROM initiatives WHERE slug = 'qos'").get();
@@ -62,11 +64,11 @@ module.exports = function init(ctx) {
   function syncDef() {
     const cur = db.prepare("SELECT id, def FROM initiatives WHERE slug = 'qos'").get();
     if (!cur) return;
-    const def = JSON.parse(cur.def); const k = (def.kpis || []).find((x) => x.key === 'sin_perdida');
+    const def = JSON.parse(cur.def); const k = (def.kpis || []).find((x) => x.key === 'reduccion');
     if (!k) return;
     const base = resumenCortes().find((c) => c.tipo === 'base');
-    const obj = db.prepare('SELECT valor FROM qos_objetivos ORDER BY fecha DESC LIMIT 1').get();
-    const next = { baseline: base && base.clean !== null ? Math.round(base.clean * 10) / 10 : C.META.inicial, baselineLabel: base ? `${fechaTxt(base.fecha)} · antes de QoS` : C.META.inicialLabel, target: obj ? obj.valor : C.META.objetivo };
+    const obj = db.prepare('SELECT valor FROM qos_metas ORDER BY fecha DESC LIMIT 1').get();
+    const next = { baseline: 0, baselineLabel: base ? `${fechaTxt(base.fecha)} · antes de QoS` : C.META.inicialLabel, target: obj ? obj.valor : C.META.objetivo };
     if (k.baseline === next.baseline && k.baselineLabel === next.baselineLabel && k.target === next.target) return;
     Object.assign(k, next);
     db.prepare('UPDATE initiatives SET def = ? WHERE id = ?').run(JSON.stringify(def), cur.id);
@@ -289,10 +291,13 @@ module.exports = function init(ctx) {
     const key = `f${corte.id}`;
     if (cache.has(key)) return cache.get(key);
     const rows = rawRows(corte.id);
-    let prev = null;
+    let prev = null, malAntes = null;
     if (corte.tipo === 'seguimiento') {
-      const p = db.prepare("SELECT id FROM qos_cortes WHERE tipo = 'seguimiento' AND fecha < ? ORDER BY fecha DESC LIMIT 1").get(corte.fecha);
-      if (p) prev = new Map(rawRows(p.id).filter((r) => r.ok).map((r) => [`${r.host}|${r.intf}`, r]));
+      const p = db.prepare("SELECT id, fecha, tipo FROM qos_cortes WHERE tipo = 'seguimiento' AND fecha < ? ORDER BY fecha DESC LIMIT 1").get(corte.fecha);
+      if (p) {
+        prev = new Map(rawRows(p.id).filter((r) => r.ok).map((r) => [`${r.host}|${r.intf}`, r]));
+        malAntes = new Set(filas(p).filter((r) => r.mal).map((r) => `${r.host}|${r.intf}`));
+      }
     }
     for (const r of rows) {
       const p = prev && r.ok ? prev.get(`${r.host}|${r.intf}`) : null;
@@ -305,20 +310,25 @@ module.exports = function init(ctx) {
       r.nd = sigue ? r.drp.map((v, q) => v - p.drp[q]) : r.drp.slice();
       r.ne = sigue ? r.enq.map((v, q) => v - p.enq[q] + (v < p.enq[q] ? VUELTA : 0)) : r.enq.slice();
       r.mal = r.ok && C.conPerdida(r, corte.tipo);
+      r.sev = r.mal ? C.severidad(r, corte.tipo) : null;
+      r.rel = r.ok && C.relevante(r);
+      r.rec = !!(r.mal && malAntes && malAntes.has(`${r.host}|${r.intf}`)); // pérdida en Voice, Video o Signaling también en el corte anterior
     }
     cache.set(key, rows);
     return rows;
   }
   function agrega(rows) {
-    const a = { n: rows.length, read: 0, bad: 0, switches: new Set(), clases: [0, 1, 2, 3].map(() => ({ enq: 0, drp: 0, ifs: 0 })), drpFoco: 0 };
+    const a = { n: rows.length, read: 0, bad: 0, switches: new Set(), clases: [0, 1, 2, 3].map(() => ({ enq: 0, drp: 0, ifs: 0 })), drpFoco: 0, enqT: 0, drpT: 0, relev: 0, rec: 0, sev: { alta: 0, media: 0, minima: 0 } };
     for (const r of rows) {
       if (r.src === 'fed') a.switches.add(r.host);
       if (!r.ok) continue;
-      a.read += 1; if (r.mal) a.bad += 1;
+      a.read += 1; if (r.mal) a.bad += 1; if (r.rel) a.relev += 1; if (r.rec) a.rec += 1; if (r.sev) a.sev[r.sev] += 1;
+      if (r.src !== 'ap') { a.enqT += C.sum(r.ne); a.drpT += C.sum(r.nd); } // la tasa solo usa interfaces con dato de tráfico
       for (let q = 0; q < 4; q++) { a.clases[q].enq += r.ne[q]; a.clases[q].drp += r.nd[q]; if (r.nd[q] > 0) a.clases[q].ifs += 1; }
       a.drpFoco += r.nd[0] + r.nd[1] + r.nd[2];
     }
-    return { n: a.n, read: a.read, bad: a.bad, sinLectura: a.n - a.read, switches: a.switches.size, clases: a.clases, drpFoco: a.drpFoco, drpTotal: a.clases.reduce((x, c) => x + c.drp, 0), clean: a.read ? ((a.read - a.bad) / a.read) * 100 : null };
+    return { n: a.n, read: a.read, bad: a.bad, sinLectura: a.n - a.read, switches: a.switches.size, clases: a.clases, drpFoco: a.drpFoco, drpTotal: a.clases.reduce((x, c) => x + c.drp, 0), clean: a.read ? ((a.read - a.bad) / a.read) * 100 : null,
+      relev: a.relev, sinRelev: a.read ? ((a.read - a.relev) / a.read) * 100 : null, rec: a.rec, sev: a.sev, tasa: C.tasa(a.drpT, a.enqT), reduccion: null };
   }
   function resumenCortes() {
     if (cache.has('cortes')) return cache.get('cortes');
@@ -328,22 +338,31 @@ module.exports = function init(ctx) {
       for (const s of new Set(rows.map((r) => r.sede))) sedes[s] = agrega(rows.filter((r) => r.sede === s));
       return { ...c, ...agrega(rows), sedes, delta: rows.filter((r) => r.modo === 'delta').length, reinicio: rows.filter((r) => r.modo === 'reinicio').length, sinClases: rows.filter((r) => r.src === 'ap').length };
     });
+    // Reducción de la pérdida contra la línea base, global y por sede (la sede necesita una línea base con dato de tráfico).
+    const base = out.find((c) => c.tipo === 'base');
+    const red = (t, t0) => (t === null || !t0 ? null : (1 - t / t0) * 100);
+    for (const c of out) {
+      if (!base) break;
+      c.tasaBase = base.tasa; c.reduccion = c === base ? 0 : red(c.tasa, base.tasa);
+      for (const [k, a] of Object.entries(c.sedes)) { const b = base.sedes[k]; a.tasaBase = b ? b.tasa : null; a.reduccion = c === base ? (b && b.tasa ? 0 : null) : red(a.tasa, b && b.tasa); }
+    }
     cache.set('cortes', out);
     return out;
   }
-  const objetivos = () => db.prepare('SELECT fecha, valor FROM qos_objetivos ORDER BY fecha').all();
+  const objetivos = () => db.prepare('SELECT fecha, valor FROM qos_metas ORDER BY fecha').all();
 
   function datos() {
     const cortes = resumenCortes();
     const cargas = db.prepare('SELECT g.id, g.corte_id AS corteId, g.ts, g.archivo, g.resumen, u.name AS user, (SELECT COUNT(*) FROM qos_lecturas l WHERE l.carga_id = g.id) AS vigentes FROM qos_cargas g LEFT JOIN users u ON u.id = g.user_id ORDER BY g.id DESC LIMIT 80').all()
       .map((g) => ({ ...g, resumen: JSON.parse(g.resumen || '{}') }));
-    return { hoy: today(), version, cortes, cargas, objetivos: objetivos(), inicial: C.META.inicial };
+    return { hoy: today(), version, cortes, cargas, objetivos: objetivos(), inicial: C.META.inicial, umbral: C.UMBRAL };
   }
 
   function weeklySummary() {
     const by = new Map();
-    for (const c of resumenCortes()) if (c.tipo === 'seguimiento' && c.clean !== null) by.set(C.mondayOf(c.fecha), c); // el último corte de cada semana
-    return [...by.entries()].map(([week, c]) => ({ week, fecha: c.fecha, clean: Math.round(c.clean * 100) / 100, bad: c.bad, n: c.n, read: c.read, sedes: Object.keys(c.sedes).length, switches: c.switches,
+    for (const c of resumenCortes()) if (c.tipo === 'seguimiento' && c.reduccion !== null) by.set(C.mondayOf(c.fecha), c); // el último corte de cada semana
+    const r2 = (v) => (v === null ? null : Math.round(v * 100) / 100);
+    return [...by.entries()].map(([week, c]) => ({ week, fecha: c.fecha, reduccion: r2(c.reduccion), sinRelev: r2(c.sinRelev), relev: c.relev, tasa: r2(c.tasa), tasaBase: r2(c.tasaBase), clean: r2(c.clean), bad: c.bad, n: c.n, read: c.read, sedes: Object.keys(c.sedes).length, switches: c.switches,
       limpias: Object.values(c.sedes).filter((s) => s.read && !s.bad).length, updatedAt: c.createdAt }));
   }
 
@@ -377,7 +396,7 @@ module.exports = function init(ctx) {
     let mm = p.match(/^\/api\/qos\/cortes\/(\d+)$/);
     if (mm && m === 'GET') {
       const c = corteDe(mm[1]);
-      return send(res, 200, { corte: c, filas: filas(c).map((r) => ({ s: r.sede, h: r.host, ip: r.ip, i: r.intf, ap: r.ap, src: r.src, ok: r.ok, err: r.err, e: r.ne, d: r.nd, ea: r.enq, da: r.drp, modo: r.modo, mal: r.mal })) }), true;
+      return send(res, 200, { corte: c, filas: filas(c).map((r) => ({ s: r.sede, h: r.host, ip: r.ip, i: r.intf, ap: r.ap, src: r.src, ok: r.ok, err: r.err, e: r.ne, d: r.nd, ea: r.enq, da: r.drp, modo: r.modo, mal: r.mal, sev: r.sev, rel: r.rel, rec: r.rec })) }), true;
     }
     if (mm && m === 'DELETE') {
       if (user.role !== 'admin') throw new HttpError(403, 'Solo un administrador puede eliminar un corte.');
@@ -401,7 +420,7 @@ module.exports = function init(ctx) {
     if (p === '/api/qos/interfaz' && m === 'GET') {
       const host = String(url.searchParams.get('host') || ''), intf = String(url.searchParams.get('intf') || '');
       const out = [];
-      for (const c of listaCortes()) { const r = filas(c).find((x) => x.host === host && x.intf === intf); if (r) out.push({ fecha: c.fecha, tipo: c.tipo, ok: r.ok, err: r.err, e: r.ne, d: r.nd, ea: r.enq, da: r.drp, modo: r.modo, mal: r.mal }); }
+      for (const c of listaCortes()) { const r = filas(c).find((x) => x.host === host && x.intf === intf); if (r) out.push({ fecha: c.fecha, tipo: c.tipo, ok: r.ok, err: r.err, e: r.ne, d: r.nd, ea: r.enq, da: r.drp, modo: r.modo, mal: r.mal, sev: r.sev, rel: r.rel, rec: r.rec }); }
       return send(res, 200, { host, intf, historial: out }), true;
     }
 
@@ -421,15 +440,16 @@ module.exports = function init(ctx) {
       }).sort((a, b2) => a.fecha.localeCompare(b2.fecha));
       for (let i = 1; i < rows.length; i++) if (rows[i].valor < rows[i - 1].valor) throw new HttpError(400, 'Los objetivos deben ir en aumento: cada mes igual o mayor que el anterior.');
       db.exec('BEGIN');
-      try { db.prepare('DELETE FROM qos_objetivos').run(); const ins = db.prepare('INSERT INTO qos_objetivos (fecha, valor) VALUES (?,?)'); for (const o of rows) ins.run(o.fecha, o.valor); db.exec('COMMIT'); } catch (err) { db.exec('ROLLBACK'); throw err; }
+      try { db.prepare('DELETE FROM qos_metas').run(); const ins = db.prepare('INSERT INTO qos_metas (fecha, valor) VALUES (?,?)'); for (const o of rows) ins.run(o.fecha, o.valor); db.exec('COMMIT'); } catch (err) { db.exec('ROLLBACK'); throw err; }
       audit(user.id, 'qos_objetivos', { objetivos: rows }); touch(); syncDef();
       return send(res, 200, { objetivos: rows }), true;
     }
 
     if (p === '/api/qos/export/semanal.csv' && m === 'GET') {
-      const rows = [['Corte', 'Tipo', 'Sede', 'Interfaces hacia AP', 'Leídas', 'Sin lectura', 'Con pérdida', '% sin pérdida', 'Voice con pérdida', 'Video con pérdida', 'Signaling con pérdida', 'class-default con descarte', 'Descartado Voice (bytes)', 'Descartado Video (bytes)', 'Descartado Signaling (bytes)', 'Descartado class-default (bytes)']];
+      const rows = [['Corte', 'Tipo', 'Sede', 'Reducción de la pérdida vs. antes de QoS (%)', 'Bytes perdidos por millón (todas las colas)', '% sin pérdida relevante', 'Con pérdida relevante (≥ 0.01 %)', 'Interfaces hacia AP', 'Leídas', 'Sin lectura', 'Con pérdida en Voice, Video o Signaling', 'Severidad alta', 'Severidad media', 'Severidad mínima', 'Recurrentes', '% sin pérdida en Voice, Video y Signaling', 'Voice con pérdida', 'Video con pérdida', 'Signaling con pérdida', 'class-default con descarte', 'Descartado Voice (bytes)', 'Descartado Video (bytes)', 'Descartado Signaling (bytes)', 'Descartado class-default (bytes)']];
       for (const c of resumenCortes()) {
-        const line = (name, a) => rows.push([c.fecha, C.TIPOS[c.tipo], name, a.n, a.read, a.sinLectura, a.bad, a.clean === null ? '' : a.clean.toFixed(2), ...a.clases.map((x) => x.ifs), ...a.clases.map((x) => x.drp)]);
+        const f = (v, d) => (v === null || v === undefined ? '' : v.toFixed(d));
+        const line = (name, a) => rows.push([c.fecha, C.TIPOS[c.tipo], name, f(a.reduccion, 2), f(a.tasa, 3), f(a.sinRelev, 2), a.relev, a.n, a.read, a.sinLectura, a.bad, a.sev.alta, a.sev.media, a.sev.minima, a.rec, f(a.clean, 2), ...a.clases.map((x) => x.ifs), ...a.clases.map((x) => x.drp)]);
         line('Todas las sedes', c);
         for (const [k, a] of Object.entries(c.sedes).sort((x, y) => sedeN(x[0]).localeCompare(sedeN(y[0])))) line(sedeN(k), a);
       }
@@ -438,8 +458,8 @@ module.exports = function init(ctx) {
     if (p === '/api/qos/export/interfaces.csv' && m === 'GET') {
       const cs = listaCortes(); if (!cs.length) throw new HttpError(404, 'Aún no hay cortes cargados.');
       const c = url.searchParams.get('corte') ? corteDe(url.searchParams.get('corte')) : cs[cs.length - 1];
-      const rows = [['Corte', 'Sede', 'Switch', 'IP', 'Interfaz', 'Estado', 'Cálculo', 'Voice descartado (bytes)', 'Video descartado (bytes)', 'Signaling descartado (bytes)', 'class-default descartado (bytes)', 'Voice cursado (bytes)', 'Video cursado (bytes)', 'Signaling cursado (bytes)', 'class-default cursado (bytes)', 'Detalle']];
-      for (const r of filas(c)) rows.push([c.fecha, sedeN(r.sede), r.host, r.ip, r.intf, !r.ok ? 'Sin lectura' : r.mal ? 'Con pérdida' : 'Sin pérdida', r.modo === 'delta' ? 'Desde la carga anterior' : r.modo === 'reinicio' ? 'Contador reiniciado' : 'Acumulado', ...r.nd, ...r.ne, r.err || r.ap || '']);
+      const rows = [['Corte', 'Sede', 'Switch', 'IP', 'Interfaz', 'Estado', 'Severidad', 'Recurrente', 'Pérdida relevante (≥ 0.01 %)', 'Cálculo', 'Voice descartado (bytes)', 'Video descartado (bytes)', 'Signaling descartado (bytes)', 'class-default descartado (bytes)', 'Voice cursado (bytes)', 'Video cursado (bytes)', 'Signaling cursado (bytes)', 'class-default cursado (bytes)', 'Detalle']];
+      for (const r of filas(c)) rows.push([c.fecha, sedeN(r.sede), r.host, r.ip, r.intf, !r.ok ? 'Sin lectura' : r.mal ? 'Con pérdida' : 'Sin pérdida', r.sev ? C.SEVERIDAD[r.sev] : '', r.rec ? 'Sí' : '', r.rel ? 'Sí' : '', r.modo === 'delta' ? 'Desde la carga anterior' : r.modo === 'reinicio' ? 'Contador reiniciado' : 'Acumulado', ...r.nd, ...r.ne, r.err || r.ap || '']);
       return sendCsv(res, `qos-wlan-interfaces-${c.fecha}.csv`, rows), true;
     }
     return false;

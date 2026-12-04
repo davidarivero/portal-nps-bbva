@@ -351,14 +351,15 @@ function loadData() {
       });
     }
   }
-  // Homologación de QoS WLAN: el % de interfaces sin pérdida sale de los cortes semanales cargados por archivo.
+  // Homologación de QoS WLAN: la reducción de la pérdida (y los indicadores de apoyo) salen de los cortes semanales cargados por archivo.
   // Los registros semanales de la iniciativa anterior (IPSC en bancas remotas) ya no se muestran.
   if (qos && initiatives.some((i) => i.slug === 'qos')) {
     merged = merged.filter((r) => r.initiative !== 'qos');
+    const fmtTasa = (v) => (v === null || v === undefined ? '—' : v.toLocaleString('es-MX', { maximumFractionDigits: v >= 100 ? 0 : 1 }));
     for (const w of qos.weeklySummary()) {
       merged.push({
-        id: null, auto: true, initiative: 'qos', week: w.week, values: { sin_perdida: w.clean, con_perdida: w.bad, interfaces: w.n },
-        detail: `${w.n.toLocaleString('es-MX')} interfaces de switch hacia AP en ${w.switches} switches y ${w.sedes} ${w.sedes === 1 ? 'sede' : 'sedes'}: ${w.read - w.bad} sin pérdida en Voice, Video ni Signaling y ${w.bad} con pérdida. ${w.limpias} ${w.limpias === 1 ? 'sede' : 'sedes'} sin pérdida.`,
+        id: null, auto: true, initiative: 'qos', week: w.week, values: { reduccion: w.reduccion, sin_relevante: w.sinRelev, con_perdida: w.bad, interfaces: w.n },
+        detail: `Pérdida de ${fmtTasa(w.tasa)} bytes por millón cursado (antes de QoS: ${fmtTasa(w.tasaBase)}). ${w.n.toLocaleString('es-MX')} interfaces de switch hacia AP en ${w.switches} switches y ${w.sedes} ${w.sedes === 1 ? 'sede' : 'sedes'}: ${w.relev} con pérdida relevante (0.01 % o más) y ${w.bad} con algún descarte en Voice, Video o Signaling. ${w.limpias} ${w.limpias === 1 ? 'sede' : 'sedes'} sin pérdida en esas clases.`,
         sede: '', evidenceUrl: null, updatedAt: w.updatedAt, createdBy: null, author: 'Archivos de QoS',
       });
     }

@@ -208,6 +208,14 @@ Primera iniciativa del tablero. Mide la pérdida de paquetes en las interfaces d
 - **Exportar:** presentación ejecutiva en PowerPoint (.pptx) y PDF, reporte en PDF y dos CSV (semanal por sede e interfaces del corte). El PowerPoint se genera en el navegador con PptxGenJS (`public/js/vendor/pptxgen.bundle.js`, licencia MIT).
 - Tablas nuevas: qos_cortes, qos_lecturas, qos_cargas y qos_objetivos (aditivas). La iniciativa anterior «Homologación QoS en bancas remotas» se reemplaza; sus registros semanales dejan de mostrarse.
 
+### Esquema de resultados en porcentaje (v3.27)
+
+- **Indicador principal: reducción de la pérdida.** Se calculan los bytes perdidos por cada millón cursado (las cuatro colas, solo interfaces con dato de tráfico) y se comparan contra la línea base: `1 − (tasa del corte ÷ tasa antes de QoS)`. 0 % = igual que antes de QoS; 100 % = sin pérdida. Pesa por volumen: una interfaz que pierde 1 KB casi no lo mueve y una que pierde 9 MB sí.
+- **Objetivos mensuales** de reducción en la tabla nueva `qos_metas` (semilla: 99 % al 31 dic 2026 y 99.5 % al 31 ene 2027, editables). `qos_objetivos` conserva los del indicador anterior y ya no se usa.
+- **Indicadores de apoyo:** % de interfaces sin pérdida relevante (ninguna cola pierde 0.01 % o más); interfaces con pérdida en Voice, Video o Signaling (cero tolerancia) con su severidad (alta ≥ 0.1 %, media 0.01–0.1 %, mínima < 0.01 %) y recurrencia (también con pérdida en el corte anterior); sedes sin pérdida.
+- **Por sede** la reducción solo se calcula si la línea base de la sede trae el tráfico cursado (las hojas de AP, puerto y drops no lo traen).
+- La iniciativa pasa a la versión de definición `qos-wlan-2`: el tablero general muestra la reducción como KPI principal.
+
 ## Almacenamiento (v3.26.3)
 
 Las evidencias de recorridos y de firmware y la base de datos viven en el disco de Render (`/app/data`). Si se llena, no se pueden guardar evidencias ni resultados.
