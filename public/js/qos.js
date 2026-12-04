@@ -118,7 +118,9 @@
     pts.forEach((x, i) => {
       const cx = Xf(x.fecha), cy = Yf(x.clean), isSel = sel && x.id === sel.id, lab = pts.length <= 8 || i === pts.length - 1 || isSel;
       g += `<circle cx="${cx}" cy="${cy}" r="${isSel ? 8 : 6}" fill="${COLOR.red}" stroke="#fff" stroke-width="2"><title>${esc(fullDate(x.fecha))}: ${nf(x.clean, 1)}% · ${x.bad} con pérdida</title></circle>`;
-      if (lab) g += cx < x0 + 44 ? `<text x="${cx + 14}" y="${cy + 5}" text-anchor="start" class="qr-val">${nf(x.clean, 1)}%</text>` : `<text x="${cx}" y="${cy + 22}" text-anchor="middle" class="qr-val">${nf(x.clean, 1)}%</text>`;
+      // la etiqueta va abajo del punto, salvo que ahí cruce la línea del objetivo vigente: entonces arriba
+      const ov = objs.find((o) => o.fecha >= x.fecha); const oy = ov ? Yf(ov.valor) : null; const below = oy === null || oy < cy - 4 || oy > cy + 28;
+      if (lab) g += cx < x0 + 44 ? `<text x="${cx + 14}" y="${cy + 5}" text-anchor="start" class="qr-val">${nf(x.clean, 1)}%</text>` : `<text x="${cx}" y="${below ? cy + 22 : cy - 12}" text-anchor="middle" class="qr-val">${nf(x.clean, 1)}%</text>`;
       if (!objs.some((o) => Math.abs(t(o.fecha) - t(x.fecha)) < 6 * 864e5) && (pts.length <= 8 || i === 0 || i === pts.length - 1)) g += `<text x="${Math.max(cx, x0 + 18)}" y="${H - 12}" text-anchor="middle" class="qr-ax">${esc(dayMonth(x.fecha))}</text>`;
     });
     box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Seguimiento semanal contra los objetivos mensuales">${g}</svg>`;
@@ -226,7 +228,7 @@
     h('td', { class: 'num-col plain' }, r.src === 'ap' ? '—' : X.perdida(r.d[w.q], r.e[w.q]), r.src === 'ap' ? null : h('span', { class: 'meta' }, esBase(c) ? `Cola ${w.q + 1}` : X.CLASES[w.q].name)), h('td', {}, estadoPill(r, c))); }))));
 
   function hallazgos(c) {
-    const out = []; const so = sedesOrden(c).filter((a) => a.read);
+    const out = []; const so = sedesOrden(c).filter((a) => a.read); const s0 = segs()[0];
     const limpias = so.filter((a) => !a.bad), conMal = so.filter((a) => a.bad).sort((x, y) => y.bad - x.bad);
     const lista = (arr) => arr.map((a) => sedeN(a.k).split(' · ')[0]).join(', ').replace(/, ([^,]*)$/, ' y $1');
     if (esBase(c)) {
@@ -239,11 +241,18 @@
     const v = c.clases[0];
     out.push(v.ifs === 0 ? ['Voice sin pérdida:', `0 bytes descartados sobre ${X.bytes(v.enq)}.`] : ['Voice:', `${X.bytes(v.drp)} descartados sobre ${X.bytes(v.enq)}, en ${plural(v.ifs, 'interfaz', 'interfaces')}.`]);
     if (conMal.length) {
-      const top = conMal[0];
-      out.push([`${sedeN(top.k)} concentra el pendiente:`, `${nint(top.bad)} de sus ${nint(top.n)} interfaces (${nf((top.bad / c.bad) * 100, 0)}% de las ${nint(c.bad)} con pérdida).`]);
+      const tops = conMal.filter((a) => a.bad === conMal[0].bad);
+      if (tops.length === 1) out.push([`${sedeN(tops[0].k)} concentra el pendiente:`, `${nint(tops[0].bad)} de sus ${nint(tops[0].n)} interfaces (${nf((tops[0].bad / c.bad) * 100, 0)}% de las ${nint(c.bad)} con pérdida).`]);
+      else out.push([`${lista(tops)} concentran el pendiente:`, `${nint(tops[0].bad)} interfaces con pérdida cada una (${nf((tops.length * tops[0].bad / c.bad) * 100, 0)}% de las ${nint(c.bad)}).`]);
+      // pérdida acumulada: interfaces leídas por primera vez, sin una carga anterior con qué comparar
+      const acum = R.filter((r) => r.mal && r.modo === 'acumulado'); const nuevas = R.filter((r) => r.mal && r.modo !== 'acumulado');
+      if (acum.length && s0 && s0.id !== c.id) {
+        const sa = [...new Set(acum.map((r) => r.s))].map((k) => ({ k }));
+        out.push(['Primera lectura:', `${plural(acum.length, 'interfaz', 'interfaces')} de ${lista(sa)} se ${acum.length === 1 ? 'leyó' : 'leyeron'} por primera vez: su pérdida es la acumulada desde que se aplicó la política. Con pérdida nueva en la semana: ${nint(nuevas.length)}${nuevas.length ? ` (${lista([...new Set(nuevas.map((r) => r.s))].map((k) => ({ k })))})` : ''}.`]);
+      }
       const peor = R.filter((r) => r.mal && r.src !== 'ap').map((r) => ({ r, w: X.peor({ nd: r.d, ne: r.e }, c.tipo) })).sort((x, y) => y.w.p - x.w.p)[0];
       if (peor) out.push(['Interfaz más afectada:', `${peor.r.i} de ${peor.r.h} pierde ${X.perdida(peor.r.d[peor.w.q], peor.r.e[peor.w.q])} de ${X.CLASES[peor.w.q].name}.`]);
-      conMal.slice(1, 3).forEach((a) => out.push([`${sedeN(a.k)}:`, `${plural(a.bad, 'interfaz', 'interfaces')} de ${nint(a.n)} con pérdida.`]));
+      conMal.filter((a) => !tops.includes(a)).slice(0, 2).forEach((a) => out.push([`${sedeN(a.k)}:`, `${plural(a.bad, 'interfaz', 'interfaces')} de ${nint(a.n)} con pérdida.`]));
     }
     if (limpias.length) out.push([limpias.length === so.length ? 'Todas las sedes sin pérdida.' : `Sin pérdida en estas clases (${limpias.length} de ${so.length} sedes):`, limpias.length === so.length ? '' : `${lista(limpias)}.`]);
     const s = segs(); const i = s.findIndex((x) => x.id === c.id);

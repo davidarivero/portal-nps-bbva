@@ -15,4 +15,4 @@ services:
     disk:
       name: portal-data
       mountPath: /app/data
-      sizeGB: 1
+      sizeGB: 5

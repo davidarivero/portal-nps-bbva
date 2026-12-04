@@ -437,6 +437,10 @@ async function api(req, res, url) {
   if (user.must_change) throw new HttpError(403, 'Debes cambiar tu contraseña antes de continuar.', 'must_change');
 
   if (p === '/api/data' && m === 'GET') return send(res, 200, loadData());
+  if (p === '/api/almacenamiento' && m === 'GET') {
+    requireRole(user, (u) => u.role === 'admin', 'Solo un administrador puede ver el almacenamiento.');
+    return send(res, 200, almacenamiento());
+  }
 
   if (p === '/api/export.csv' && m === 'GET') {
     const data = loadData();
@@ -641,6 +645,22 @@ async function api(req, res, url) {
 
 const recorridos = initRecorridos({ db, HttpError, send, readJson, audit, now, DATA_DIR });
 const rediseno = initRediseno({ db, HttpError, send, readJson, audit, now, DATA_DIR });
+/** Espacio del disco de datos (DATA_DIR) y lo que ocupa cada parte. Se recalcula como mucho cada 5 minutos. */
+let almCache = null;
+function almacenamiento(force) {
+  if (!force && almCache && Date.now() - almCache.t < 5 * 60e3) return almCache.v;
+  const dirSize = (d) => { let n = 0; try { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); n += e.isDirectory() ? dirSize(f) : fs.statSync(f).size; } } catch { /* no existe */ } return n; };
+  let total = null, libre = null;
+  try { const st = fs.statfsSync(DATA_DIR); total = st.blocks * st.bsize; libre = st.bavail * st.bsize; } catch { /* statfs no disponible */ }
+  const base = ['portal.db', 'portal.db-wal', 'portal.db-shm'].reduce((a, f) => { try { return a + fs.statSync(path.join(DATA_DIR, f)).size; } catch { return a; } }, 0);
+  const partes = { 'Base de datos': base, 'Evidencias de recorridos': dirSize(path.join(DATA_DIR, 'evidencias')), 'Evidencias de firmware': dirSize(path.join(DATA_DIR, 'firmware')) };
+  const usado = total !== null ? total - libre : Object.values(partes).reduce((a, b) => a + b, 0);
+  const v = { total, libre, usado, pct: total ? Math.round((usado / total) * 1000) / 10 : null, partes, at: now() };
+  almCache = { t: Date.now(), v };
+  return v;
+}
+const discoLleno = (err) => !!err && (err.code === 'ENOSPC' || err.code === 'EDQUOT' || err.errcode === 13 || /SQLITE_FULL|database or disk is full|no space left on device/i.test(String(err.message || '')));
+
 const conexiones = initConexiones({ db, HttpError, send, readJson, audit, now, DATA_DIR });
 const monitoreo = initMonitoreo({ db, HttpError, send, readJson, audit, now, DATA_DIR });
 const firmware = initFirmware({ db, HttpError, send, readJson, audit, now, DATA_DIR });
@@ -669,6 +689,10 @@ const server = http.createServer(async (req, res) => {
     if (err instanceof HttpError) return send(res, err.status, { error: err.message, code: err.code, ...(err.extra || {}) });
     if (err instanceof URIError) return send(res, 400, 'Solicitud no válida');
     console.error(err);
+    if (discoLleno(err)) {
+      console.error(`ALMACENAMIENTO LLENO en ${DATA_DIR}: ${JSON.stringify(almacenamiento(true))}`);
+      return send(res, 507, { error: 'El almacenamiento del portal está lleno: no se pudo guardar. Avisa al administrador para ampliar el disco del servidor.', code: 'disco_lleno' });
+    }
     return send(res, 500, { error: 'Ocurrió un error en el servidor. Intenta de nuevo.' });
   }
 });

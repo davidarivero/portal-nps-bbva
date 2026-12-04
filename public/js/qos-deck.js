@@ -162,7 +162,8 @@
             T(s, `${o.valor % 1 ? o.valor.toFixed(1) : o.valor}%`, { x: x - 0.6, y: y - 0.36, w: 1.2, h: 0.22, fontSize: 10, bold: true, color: INK2, align: 'center' }); T(s, window.Portal.dayMonth(o.fecha), { x: x - 0.6, y: cyB + 0.08, w: 1.2, h: 0.22, fontSize: 9.5, bold: true, align: 'center' }); });
           pts.forEach((x, i) => { if (i) seg(Xf(pts[i - 1].fecha), Yf(pts[i - 1].clean), Xf(x.fecha), Yf(x.clean), { color: RED, width: 2.5 }); });
           pts.forEach((x, i) => { const cx = Xf(x.fecha), cy = Yf(x.clean); s.addShape(p.ShapeType.ellipse, { x: cx - 0.09, y: cy - 0.09, w: 0.18, h: 0.18, fill: { color: RED }, line: { color: 'FFFFFF', width: 1.5 } });
-            if (pts.length <= 8 || i === pts.length - 1) T(s, `${x.clean.toFixed(1)}%`, { x: cx - 0.6, y: cy + 0.12, w: 1.2, h: 0.24, fontSize: 11, bold: true, align: 'center' }); });
+            const ov = objs.find((o) => o.fecha >= x.fecha); const oy = ov ? Yf(ov.valor) : null; const below = oy === null || oy < cy - 0.05 || oy > cy + 0.38;
+            if (pts.length <= 8 || i === pts.length - 1) T(s, `${x.clean.toFixed(1)}%`, { x: cx - 0.6, y: below ? cy + 0.12 : cy - 0.36, w: 1.2, h: 0.24, fontSize: 11, bold: true, align: 'center' }); });
         }
         s.addShape(p.ShapeType.ellipse, { x: MX, y: 4.5, w: 0.14, h: 0.14, fill: { color: RED }, line: { color: RED, width: 0 } }); T(s, 'Resultado de cada corte semanal', { x: MX + 0.2, y: 4.45, w: 3, h: 0.24, fontSize: 10, color: INK2 });
         s.addShape(p.ShapeType.ellipse, { x: MX + 3.3, y: 4.5, w: 0.14, h: 0.14, fill: { color: 'FFFFFF' }, line: { color: '8A8B8F', width: 1.5 } }); T(s, 'Objetivo mensual', { x: MX + 3.5, y: 4.45, w: 3, h: 0.24, fontSize: 10, color: INK2 });
@@ -196,7 +197,8 @@
         const hx = MX + lw + 0.45, hw = W - MX - hx;
         s.addShape(p.ShapeType.rect, { x: hx, y: 1.95, w: hw, h: 4.75, fill: { color: SOFT }, line: { color: SOFT, width: 0 } });
         T(s, 'HALLAZGOS', { x: hx + 0.25, y: 2.1, w: hw - 0.5, h: 0.25, fontSize: 10, bold: true, color: RED, charSpacing: 2 });
-        T(s, m.hallazgos.map((x) => ({ text: x, options: { bullet: { indent: 12 }, breakLine: true, paraSpaceAfter: 7 } })), { x: hx + 0.25, y: 2.45, w: hw - 0.5, h: 4.1, fontSize: 11.5, color: INK }); }
+        const largo = m.hallazgos.join(' ').length; const fh = largo > 900 ? 9.5 : largo > 700 ? 10.5 : 11.5;
+        T(s, m.hallazgos.map((x) => ({ text: x, options: { bullet: { indent: 12 }, breakLine: true, paraSpaceAfter: largo > 700 ? 4 : 7 } })), { x: hx + 0.25, y: 2.45, w: hw - 0.5, h: 4.15, fontSize: fh, color: INK, valign: 'top', fit: 'shrink' }); }
 
       // se quitan las entradas de carpeta del .pptx: algunos servicios en la nube no lo abren si las trae
       let blob = await p.write({ outputType: 'blob' });

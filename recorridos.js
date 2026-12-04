@@ -450,7 +450,7 @@ module.exports = function init(ctx) {
       if (asked && !P.BY_KEY[asked]) throw new HttpError(400, 'La prueba indicada no existe.');
       const name = `${id}-${crypto.randomBytes(8).toString('hex')}.${type.ext}`;
       const file = path.join(EVID_DIR, name);
-      await fs.promises.writeFile(file, buf);
+      try { await fs.promises.writeFile(file, buf); } catch (err) { await fs.promises.rm(file, { force: true }).catch(() => {}); throw err; }
       try {
         const needOcr = !asked || P.BY_KEY[asked].type !== 'evidence';
         const read = needOcr ? await runOcr(file) : null;

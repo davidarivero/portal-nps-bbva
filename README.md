@@ -207,3 +207,11 @@ Primera iniciativa del tablero. Mide la pérdida de paquetes en las interfaces d
 - **Sede** por el nombre del switch (TF, CO, MURANO, TOREO, Tecno, GDL, MTY, PUEBLA, LEON, TIJUANA). Las sedes sin pérdida se muestran primero.
 - **Exportar:** presentación ejecutiva en PowerPoint (.pptx) y PDF, reporte en PDF y dos CSV (semanal por sede e interfaces del corte). El PowerPoint se genera en el navegador con PptxGenJS (`public/js/vendor/pptxgen.bundle.js`, licencia MIT).
 - Tablas nuevas: qos_cortes, qos_lecturas, qos_cargas y qos_objetivos (aditivas). La iniciativa anterior «Homologación QoS en bancas remotas» se reemplaza; sus registros semanales dejan de mostrarse.
+
+## Almacenamiento (v3.26.3)
+
+Las evidencias de recorridos y de firmware y la base de datos viven en el disco de Render (`/app/data`). Si se llena, no se pueden guardar evidencias ni resultados.
+
+- Cuando el disco está lleno, el portal responde «El almacenamiento del portal está lleno…» (HTTP 507) en lugar del error genérico, y lo registra en los logs como `ALMACENAMIENTO LLENO`.
+- El administrador ve en el tablero un aviso cuando el disco pasa de 80 % (uso total y lo que ocupa cada parte). `GET /api/almacenamiento` (solo administrador) da el detalle.
+- Para ampliarlo: en Render, el servicio → Disks → aumentar el tamaño (solo se puede aumentar). `render.yaml` ya propone 5 GB para servicios nuevos.

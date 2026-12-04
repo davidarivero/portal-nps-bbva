@@ -204,6 +204,18 @@
       );
     });
 
+    if (isAdmin()) {
+      const aviso = h('div', { class: 'storage-alert', hidden: true }); add(aviso);
+      api('GET', '/api/almacenamiento').then((st) => {
+        if (st.pct === null || st.pct < 80) return;
+        const gb = (b) => `${(b / 1e9).toLocaleString('es-MX', { maximumFractionDigits: 2 })} GB`;
+        const det = Object.entries(st.partes).map(([k, v]) => `${k}: ${gb(v)}`).join(' · ');
+        aviso.className = 'storage-alert' + (st.pct >= 95 ? ' is-full' : '');
+        aviso.append(h('strong', {}, st.pct >= 95 ? 'El almacenamiento del portal está lleno' : 'El almacenamiento del portal está por llenarse'),
+          ` (${st.pct}% usado: ${gb(st.usado)} de ${gb(st.total)}). ${det}. Amplía el disco del servicio en Render (Disks) para que se puedan seguir cargando evidencias y resultados.`);
+        aviso.hidden = false;
+      }).catch(() => {});
+    }
     add(
       h('section', { class: 'hero' },
         h('div', { class: 'hero-text' },
